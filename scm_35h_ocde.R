@@ -44,6 +44,15 @@ qna <- telecharge("qna_pib", "OECD.SDD.NAD,DSD_NAMAIN1@DF_QNA,",
 une <- telecharge("chomage", "OECD.SDD.TPS,DSD_LFS@DF_IALFS_UNE_M,",
                   "..PT_LF_SUB._Z.Y._T.Y_GE15..Q")
 
+# Base de productivite trimestrielle (un echec ne bloque pas le reste)
+pdb <- tryCatch(telecharge("productivite_q",
+                  "OECD.SDD.TPS,DSD_PDB@DF_PDB_ULC_Q,", ".Q......."),
+                error = function(e) { message(conditionMessage(e)); NULL })
+if (!is.null(pdb)) {
+  cat("\n== Mesures disponibles dans la base de productivite ==\n")
+  print(unique(pdb[intersect(c("MEASURE","Measure"), names(pdb))]), row.names = FALSE)
+}
+
 ## ---- Une serie par pays ----------------------------------------------------
 # Par pays : la serie la plus longue, en preferant les donnees CVS (Y).
 serie <- function(d, nom) {
@@ -52,7 +61,8 @@ serie <- function(d, nom) {
   if (!nrow(d)) return(vide)
   dims <- intersect(c("ADJUSTMENT","SECTOR","PRICE_BASE","TRANSFORMATION",
                       "TABLE_IDENTIFIER","ACTIVITY","UNIT_MEASURE"), names(d))
-  d$k <- do.call(paste, d[dims])
+  if (!"ADJUSTMENT" %in% names(d)) d$ADJUSTMENT <- "Y"
+  d$k <- do.call(paste, c(list(""), d[dims]))
   out <- lapply(split(d, d$REF_AREA), function(x) {
     n <- tapply(x$t, x$k, function(z) length(unique(z[z >= DEBUT & z <= FIN])))
     cvs <- tapply(x$ADJUSTMENT == "Y", x$k, all)
@@ -71,16 +81,30 @@ pib    <- serie(subset(qna, TRANSACTION == "B1GQ" & UNIT_MEASURE == "XDC" &
                          PRICE_BASE %in% c("L","LR","Q") & TRANSFORMATION == "N"), "pib")
 chom   <- serie(une, "chomage")
 
+# Productivite horaire : code GDPHRS, sinon libelle "per hour"
+ph <- data.frame()
+if (!is.null(pdb)) {
+  garde <- pdb$MEASURE == "GDPHRS"
+  if (!any(garde) && "Measure" %in% names(pdb))
+    garde <- grepl("per hour worked", pdb$Measure, ignore.case = TRUE)
+  ph <- pdb[which(garde), ]
+  if ("ACTIVITY" %in% names(ph)) ph <- ph[ph$ACTIVITY %in% c("_T","_Z"), ]
+  if ("TRANSFORMATION" %in% names(ph))            # niveaux ou indices, pas de taux
+    ph <- ph[ph$TRANSFORMATION %in% c("N","_Z","IX"), ]
+}
+prod_h <- serie(ph, "productivite")
+
 panel <- Reduce(function(a, b) merge(a, b, by = c("REF_AREA","t"), all = TRUE),
-                list(emploi, heures, pib, chom))
+                list(emploi, heures, pib, chom, prod_h))
 panel <- panel[order(panel$REF_AREA, panel$t), ]
-panel$productivite <- panel$pib / panel$heures
+# PIB par personne employee : PAS une productivite horaire
+panel$pib_par_emploi <- panel$pib / panel$emploi
 panel$croissance <- ave(panel$pib, panel$REF_AREA, FUN = function(x)
   if (length(x) > 4) 100 * (x / c(rep(NA, 4), head(x, -4)) - 1) else NA * x)
 write.csv(panel, "resultats/panel.csv", row.names = FALSE)
 
 cat("\n== Couverture (premier - dernier trimestre) ==\n")
-for (v in c("emploi","heures","pib","chomage")) {
+for (v in c("emploi","heures","pib","chomage","productivite")) {
   cat("\n--", v, "--\n")
   ok <- panel[!is.na(panel[[v]]), ]
   for (p in PAYS) {
@@ -141,8 +165,7 @@ analyse <- function(v) {
     cat("\n", v, ": series incompletes\n"); return(invisible())
   }
   # Emploi, heures, productivite en indice 100 = dernier trimestre avant T0
-  if (v != "chomage")
-    d$y <- ave(seq_len(nrow(d)), d$iso, FUN = function(i)
+  d$y <- ave(seq_len(nrow(d)), d$iso, FUN = function(i)
       100 * d$y[i] / d$y[i][d$t[i] == T0 - 1])
   cat("\n=====", v, ":", lab(debut), "-", lab(fin), "| donneurs :", donneurs, "\n")
 
@@ -195,5 +218,6 @@ analyse <- function(v) {
   dev.off()
 }
 
-for (v in c("emploi","heures","chomage","productivite")) analyse(v)
+# Resultat principal : emploi total. Le chomage ne sert que de predicteur.
+for (v in c("emploi","heures","productivite","pib_par_emploi")) analyse(v)
 cat("\nTermine : voir le dossier resultats/\n")
