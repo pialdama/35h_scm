@@ -61,13 +61,29 @@ Le groupe de donneurs conserve les exclusions initiales : Portugal et Corée du 
 ```{r telechargement}
 pwt_url <- "https://dataverse.nl/api/access/datafile/554030"
 pwt_file <- file.path("data_pwt", "pwt110.dta")
-if (!file.exists(pwt_file)) {
-  ok <- try(download.file(pwt_url, pwt_file, mode = "wb"), silent = TRUE)
-  if (inherits(ok, "try-error")) {
-    unlink(pwt_file)
-    stop("Échec du téléchargement de PWT 11.0 : ", pwt_url)
+telecharge_pwt <- function(url, destfile) {
+  methods <- c("curl", "libcurl")
+  errors <- character()
+  for (method in methods) {
+    unlink(destfile)
+    args <- list(url = url, destfile = destfile, mode = "wb",
+                 method = method, quiet = TRUE)
+    if (method == "curl") {
+      args$extra <- c("--fail", "--location", "--retry", "2")
+    }
+    ok <- try(do.call(download.file, args), silent = TRUE)
+    if (!inherits(ok, "try-error") && file.exists(destfile) &&
+        file.info(destfile)$size > 0) {
+      return(invisible(TRUE))
+    }
+    detail <- if (inherits(ok, "try-error")) conditionMessage(ok) else "fichier vide ou incomplet"
+    errors <- c(errors, paste(method, detail, sep = " : "))
   }
+  unlink(destfile)
+  stop("Échec du téléchargement de PWT 11.0 : ", url, "\n",
+       paste(errors, collapse = "\n"))
 }
+if (!file.exists(pwt_file)) telecharge_pwt(pwt_url, pwt_file)
 pwt <- haven::zap_labels(haven::read_stata(pwt_file))
 pwt <- pwt[pwt$countrycode %in% PAYS & pwt$year >= DEBUT & pwt$year <= FIN, ]
 
