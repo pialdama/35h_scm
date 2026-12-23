@@ -135,7 +135,7 @@ knitr::kable(couverture, caption = "Couverture annuelle des séries dans le pane
 
 # Modèle de contrôle synthétique
 
-Pour chaque variable, les séries sont converties en indices de base 100 en 1997, dernière année avant le traitement. Le modèle cherche des poids positifs pour les pays donneurs de sorte que la combinaison des donneurs reproduise la France sur la période pré-traitement. Les prédicteurs sont la croissance annuelle du PIB et la part des salaires ; des moyennes sur plusieurs sous-périodes antérieures sont également utilisées.
+Pour chaque variable, les séries sont converties en indices de base 100 en 1997, dernière année avant le traitement. Le modèle cherche des poids positifs pour les pays donneurs de sorte que la combinaison des donneurs reproduise la France sur la période pré-traitement. Les prédicteurs sont la croissance annuelle du PIB et la part des salaires ; des moyennes sur plusieurs sous-périodes antérieures sont également utilisées. Le point de base 1997 est exclu de ces prédicteurs spéciaux, car la normalisation le rend constant à 100 pour tous les pays.
 
 La performance d'ajustement est mesurée par le RMSPE pré-traitement. Le ratio RMSPE compare le RMSPE post-traitement au RMSPE pré-traitement. Un écart `France - synthèse` positif signifie que la variable observée en France est supérieure à sa contre-factuelle synthétique.
 
@@ -145,6 +145,7 @@ scm <- function(d, traite, controles, debut, t0, fin) {
   d$id <- match(d$iso, PAYS)
   pre <- debut:(t0 - 1)
   pts <- unique(pre[round(c(0.1, 0.35, 0.6, 0.85, 1) * length(pre))])
+  pts <- pts[pts != T0 - 1]
   preds <- Filter(function(p) {
     all(sapply(c(traite, controles), function(i) {
       any(!is.na(d[[p]][d$iso == i & d$t %in% pre]))
@@ -154,7 +155,7 @@ scm <- function(d, traite, controles, debut, t0, fin) {
     foo = d,
     predictors = if (length(preds)) preds else NULL,
     predictors.op = "mean",
-    special.predictors = lapply(pts, function(p) list("y", p, "mean")),
+    special.predictors = if (length(pts)) lapply(pts, function(p) list("y", p, "mean")) else NULL,
     dependent = "y",
     unit.variable = "id",
     time.variable = "t",
