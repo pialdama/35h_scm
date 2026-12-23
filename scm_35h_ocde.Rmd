@@ -1,0 +1,543 @@
+---
+title: "Les 35 heures en France"
+subtitle: "Estimation par contrôle synthétique : données, modèle, résultats et tests de robustesse"
+lang: fr-FR
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: hide
+    theme: cosmo
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, fig.align = "center")
+if (!requireNamespace("Synth", quietly = TRUE)) {
+  install.packages("Synth", repos = "https://cloud.r-project.org")
+}
+library(Synth)
+options(timeout = 900)
+dir.create("data_ocde", showWarnings = FALSE)
+dir.create("resultats", showWarnings = FALSE)
+```
+
+# Objet de l'analyse
+
+Ce rapport estime l'effet des 35 heures en France par la méthode de contrôle synthétique d'Abadie, Diamond et Hainmueller. Le traitement estimé est le paquet complet associé aux 35 heures : réduction du temps de travail (RTT) et allègements de cotisations.
+
+L'unité d'observation est le pays-trimestre. La France est l'unité traitée à partir de 1998T1 ; la période antérieure sert à construire le contrôle synthétique. Les résultats portent sur l'emploi total, le volume d'heures, la productivité horaire lorsqu'elle est disponible, et le PIB par personne employée. Cette dernière variable n'est pas une mesure de productivité horaire.
+
+Le contrôle synthétique est une comparaison contrefactuelle : il ne permet pas, à lui seul, d'isoler tous les autres chocs survenus après 1998. Les tests de robustesse présentés ci-dessous examinent la sensibilité des résultats au choix des donneurs et au calendrier du traitement.
+
+# Données et calendrier
+
+Les données sont téléchargées depuis l'API SDMX de l'OCDE et mises en cache dans `data_ocde/`. Les séries sont trimestrielles. Le tableau suivant rappelle les choix de calendrier et le groupe de donneurs.
+
+```{r parametres}
+qi <- function(y, q) y * 4 + q - 1
+lab <- function(t) paste0(t %/% 4, "T", t %% 4 + 1)
+T0 <- qi(1998, 1)
+DEBUT <- qi(1985, 1)
+FIN <- qi(2007, 4)
+DONNEURS <- c("AUS", "AUT", "CAN", "CHE", "DEU", "DNK", "ESP", "FIN", "GBR", "GRC",
+              "IRL", "JPN", "NLD", "NOR", "NZL", "SWE", "USA")
+PAYS <- c("FRA", DONNEURS)
+
+parametres <- data.frame(
+  Parametre = c("Premier trimestre traité", "Début de la fenêtre", "Fin de la fenêtre",
+                "Nombre maximal de donneurs", "Fréquence"),
+  Valeur = c(lab(T0), lab(DEBUT), lab(FIN), length(DONNEURS), "Trimestre")
+)
+knitr::kable(parametres, caption = "Paramètres de l'estimation")
+```
+
+Le groupe initial exclut le Portugal et la Corée du Sud en raison de réformes de la durée légale du travail, l'Italie en raison de la loi sur les 40 heures, et la Belgique en raison des 38 heures. L'Allemagne n'est retenue que si sa série couvre toute la période, notamment en raison de la réunification. La sélection définitive des donneurs dépend de la disponibilité des observations pour chaque variable.
+
+## Téléchargement des sources OCDE
+
+```{r telechargement}
+telecharge <- function(nom, flux, cle) {
+  f <- file.path("data_ocde", paste0(nom, ".csv"))
+  if (!file.exists(f)) {
+    url <- paste0("https://sdmx.oecd.org/public/rest/data/", flux, "/", cle,
+                  "?startPeriod=1980-Q1&format=csvfilewithlabels")
+    ok <- try(download.file(url, f, mode = "wb"), silent = TRUE)
+    if (inherits(ok, "try-error")) {
+      unlink(f)
+      stop("Échec du téléchargement : ", url)
+    }
+  }
+  d <- read.csv(f, check.names = TRUE, stringsAsFactors = FALSE)
+  d <- d[d$REF_AREA %in% PAYS & grepl("Q", d$TIME_PERIOD), ]
+  d$t <- qi(as.integer(substr(d$TIME_PERIOD, 1, 4)),
+            as.integer(sub(".*Q", "", d$TIME_PERIOD)))
+  d
+}
+
+emp <- telecharge("qna_emploi", "OECD.SDD.NAD,DSD_NAMAIN1@DF_QNA_POP_EMPNC,",
+                  "Q............")
+qna <- telecharge("qna_pib", "OECD.SDD.NAD,DSD_NAMAIN1@DF_QNA,",
+                  "Q.....B1GQ.......")
+une <- telecharge("chomage", "OECD.SDD.TPS,DSD_LFS@DF_IALFS_UNE_M,",
+                  "..PT_LF_SUB._Z.Y._T.Y_GE15..Q")
+
+pdb <- tryCatch(telecharge("productivite_q",
+                  "OECD.SDD.TPS,DSD_PDB@DF_PDB_ULC_Q,", ".Q......."),
+                error = function(e) {
+                  message(conditionMessage(e))
+                  NULL
+                })
+
+if (!is.null(pdb)) {
+  cols_mesure <- intersect(c("MEASURE", "Measure"), names(pdb))
+  if (length(cols_mesure) && nrow(pdb)) {
+    knitr::kable(unique(pdb[cols_mesure]),
+                 caption = "Mesures disponibles dans la base de productivité")
+  }
+}
+```
+
+## Construction du panel
+
+Pour chaque pays et chaque variable, la série la plus longue est retenue, en privilégiant les données corrigées des variations saisonnières lorsque plusieurs séries sont disponibles. Le panel réunit l'emploi, les heures, le PIB, le chômage et la productivité horaire. Le PIB par emploi est calculé comme le rapport du PIB à l'emploi.
+
+```{r panel}
+serie <- function(d, nom) {
+  vide <- data.frame(REF_AREA = character(), t = numeric(), v = numeric())
+  names(vide)[3] <- nom
+  if (!nrow(d)) return(vide)
+  dims <- intersect(c("ADJUSTMENT", "SECTOR", "PRICE_BASE", "TRANSFORMATION",
+                      "TABLE_IDENTIFIER", "ACTIVITY", "UNIT_MEASURE"), names(d))
+  if (!"ADJUSTMENT" %in% names(d)) d$ADJUSTMENT <- "Y"
+  d$k <- do.call(paste, c(list(""), d[dims]))
+  out <- lapply(split(d, d$REF_AREA), function(x) {
+    n <- tapply(x$t, x$k, function(z) length(unique(z[z >= DEBUT & z <= FIN])))
+    cvs <- tapply(x$ADJUSTMENT == "Y", x$k, all)
+    best <- names(n)[order(-n, -cvs[names(n)])][1]
+    x <- x[x$k == best & !duplicated(paste(x$k, x$t)), ]
+    data.frame(REF_AREA = x$REF_AREA, t = x$t, v = x$OBS_VALUE)
+  })
+  out <- do.call(rbind, out)
+  names(out)[3] <- nom
+  out
+}
+
+emploi <- serie(subset(emp, TRANSACTION == "EMP" & UNIT_MEASURE == "PS" &
+                         ACTIVITY == "_T"), "emploi")
+heures <- serie(subset(emp, TRANSACTION == "EMP" & UNIT_MEASURE == "H" &
+                         ACTIVITY == "_T"), "heures")
+pib <- serie(subset(qna, TRANSACTION == "B1GQ" & UNIT_MEASURE == "XDC" &
+                      PRICE_BASE %in% c("L", "LR", "Q") & TRANSFORMATION == "N"), "pib")
+chom <- serie(une, "chomage")
+
+ph <- data.frame()
+if (!is.null(pdb)) {
+  garde <- pdb$MEASURE == "GDPHRS"
+  if (!any(garde) && "Measure" %in% names(pdb)) {
+    garde <- grepl("per hour worked", pdb$Measure, ignore.case = TRUE)
+  }
+  ph <- pdb[which(garde), ]
+  if ("ACTIVITY" %in% names(ph)) ph <- ph[ph$ACTIVITY %in% c("_T", "_Z"), ]
+  if ("TRANSFORMATION" %in% names(ph)) {
+    ph <- ph[ph$TRANSFORMATION %in% c("N", "_Z", "IX"), ]
+  }
+}
+prod_h <- serie(ph, "productivite")
+
+panel <- Reduce(function(a, b) merge(a, b, by = c("REF_AREA", "t"), all = TRUE),
+                list(emploi, heures, pib, chom, prod_h))
+panel <- panel[order(panel$REF_AREA, panel$t), ]
+panel$pib_par_emploi <- panel$pib / panel$emploi
+panel$croissance <- ave(panel$pib, panel$REF_AREA, FUN = function(x) {
+  if (length(x) > 4) 100 * (x / c(rep(NA, 4), head(x, -4)) - 1) else NA * x
+})
+write.csv(panel, "resultats/panel.csv", row.names = FALSE)
+
+knitr::kable(head(panel[, c("REF_AREA", "t", "emploi", "heures", "pib", "chomage")], 12),
+             digits = 2, caption = "Aperçu du panel construit")
+```
+
+Le tableau de couverture ci-dessous indique, pour chaque variable et chaque pays, le nombre d'observations et les premier et dernier trimestres disponibles. Les lignes sans observation sont omises.
+
+```{r couverture}
+variables_panel <- c("emploi", "heures", "pib", "chomage", "productivite")
+couverture <- do.call(rbind, lapply(variables_panel, function(v) {
+  do.call(rbind, lapply(PAYS, function(p) {
+    z <- panel$t[panel$REF_AREA == p & !is.na(panel[[v]])]
+    data.frame(
+      Variable = v,
+      Pays = p,
+      Observations = length(z),
+      Premier = if (length(z)) lab(min(z)) else NA,
+      Dernier = if (length(z)) lab(max(z)) else NA
+    )
+  }))
+}))
+couverture <- couverture[couverture$Observations > 0, ]
+rownames(couverture) <- NULL
+knitr::kable(couverture, caption = "Couverture des séries dans le panel")
+```
+
+# Modèle de contrôle synthétique
+
+Pour chaque variable, les séries sont converties en indices de base 100 au dernier trimestre avant le traitement, 1997T4. Le modèle cherche des poids positifs pour les pays donneurs de sorte que la combinaison des donneurs reproduise la France sur la période pré-traitement. Les prédicteurs disponibles sont la croissance du PIB et le chômage ; des moyennes sur plusieurs sous-périodes antérieures sont également utilisées.
+
+La performance d'ajustement est mesurée par le RMSPE pré-traitement. Le ratio RMSPE compare le RMSPE post-traitement au RMSPE pré-traitement. Un écart `France - synthèse` positif signifie que la variable observée en France est supérieure à sa contre-factuelle synthétique.
+
+```{r scm}
+scm <- function(d, traite, controles, debut, t0, fin) {
+  d <- d[order(d$iso, d$t), ]
+  d$id <- match(d$iso, PAYS)
+  pre <- debut:(t0 - 1)
+  pts <- unique(pre[round(c(0.1, 0.35, 0.6, 0.85, 1) * length(pre))])
+  preds <- Filter(function(p) {
+    all(sapply(c(traite, controles), function(i) {
+      any(!is.na(d[[p]][d$iso == i & d$t %in% pre]))
+    }))
+  }, c("croissance", "chomage_x"))
+  dp <- dataprep(
+    foo = d,
+    predictors = if (length(preds)) preds else NULL,
+    predictors.op = "mean",
+    special.predictors = lapply(pts, function(p) list("y", p, "mean")),
+    dependent = "y",
+    unit.variable = "id",
+    time.variable = "t",
+    unit.names.variable = "iso",
+    treatment.identifier = match(traite, PAYS),
+    controls.identifier = match(controles, PAYS),
+    time.predictors.prior = pre,
+    time.optimize.ssr = pre,
+    time.plot = debut:fin
+  )
+  s <- synth(dp, optimxmethod = c("Nelder-Mead", "BFGS"))
+  w <- setNames(as.numeric(s$solution.w), PAYS[as.numeric(rownames(s$solution.w))])
+  synthetique <- as.numeric(dp$Y0plot %*% s$solution.w)
+  obs <- as.numeric(dp$Y1plot)
+  gap <- obs - synthetique
+  t <- debut:fin
+  rmspe_pre <- sqrt(mean(gap[t < t0]^2))
+  rmspe_apres <- sqrt(mean(gap[t >= t0]^2))
+  ratio <- if (rmspe_pre > 0) rmspe_apres / rmspe_pre else NA_real_
+  list(w = w, t = t, obs = obs, synth = synthetique, gap = gap,
+       ratio = ratio, rmspe_pre = rmspe_pre, rmspe_apres = rmspe_apres)
+}
+```
+
+# Estimations
+
+Le traitement principal porte sur l'emploi total. Le chômage sert de prédicteur mais n'est pas une variable résultat dans la boucle suivante. Les tableaux et graphiques sont générés à partir des objets estimés ; les séries et les poids sont également exportés dans `resultats/`.
+
+```{r analyses}
+resultats_scm <- list()
+
+analyse <- function(v) {
+  d <- panel
+  d$iso <- d$REF_AREA
+  d$y <- d[[v]]
+  d$chomage_x <- d$chomage
+  f <- d$t[d$iso == "FRA" & !is.na(d$y)]
+  if (!length(f)) return(invisible(NULL))
+  debut <- max(DEBUT, min(f))
+  fin <- min(FIN, max(f))
+  if (fin < T0 || T0 - debut < 12) return(invisible(NULL))
+  d <- d[d$t >= debut & d$t <= fin, ]
+  complet <- sapply(PAYS, function(p) {
+    sum(!is.na(d$y[d$iso == p])) == fin - debut + 1
+  })
+  d <- d[d$iso %in% PAYS[complet], ]
+  donneurs <- intersect(DONNEURS, PAYS[complet])
+  if (!complet["FRA"] || length(donneurs) < 5) return(invisible(NULL))
+  d$y <- ave(seq_len(nrow(d)), d$iso, FUN = function(i) {
+    100 * d$y[i] / d$y[i][d$t[i] == T0 - 1]
+  })
+
+  res <- scm(d, "FRA", donneurs, debut, T0, fin)
+  pl <- lapply(setNames(donneurs, donneurs), function(p) {
+    tryCatch(scm(d, p, setdiff(donneurs, p), debut, T0, fin),
+             error = function(e) NULL)
+  })
+  pl <- Filter(Negate(is.null), pl)
+  ratios <- c(FRA = res$ratio, vapply(pl, function(r) r$ratio, numeric(1)))
+  faux <- if (T0 - 16 - debut >= 12) {
+    tryCatch(scm(d, "FRA", donneurs, debut, T0 - 16, T0 - 1),
+             error = function(e) NULL)
+  } else {
+    NULL
+  }
+  donneurs_loo <- names(res$w)[!is.na(res$w) & res$w > 0.05]
+  loo <- lapply(donneurs_loo, function(p) {
+    r <- tryCatch(scm(d, "FRA", setdiff(donneurs, p), debut, T0, fin),
+                  error = function(e) NULL)
+    if (is.null(r)) return(NULL)
+    r$pays_omis <- p
+    r
+  })
+  loo <- Filter(Negate(is.null), loo)
+
+  sortie <- list(
+    variable = v,
+    debut = debut,
+    fin = fin,
+    donneurs = donneurs,
+    principal = res,
+    placebos = pl,
+    ratios = ratios,
+    placebo_temps = faux,
+    loo = loo
+  )
+  resultats_scm[[v]] <<- sortie
+
+  write.csv(data.frame(
+    trimestre = lab(res$t),
+    france = res$obs,
+    synthetique = res$synth,
+    ecart = res$gap
+  ), paste0("resultats/", v, "_series.csv"), row.names = FALSE)
+  write.csv(data.frame(
+    pays = names(res$w),
+    poids = res$w
+  ), paste0("resultats/", v, "_poids.csv"), row.names = FALSE)
+  write.csv(data.frame(
+    pays = names(ratios),
+    ratio_RMSPE = as.numeric(ratios)
+  ), paste0("resultats/", v, "_robustesse_spatiale.csv"), row.names = FALSE)
+  if (length(loo)) {
+    write.csv(do.call(rbind, lapply(loo, function(r) {
+      data.frame(
+        pays_omis = r$pays_omis,
+        ecart_moyen_apres = mean(r$gap[r$t >= T0]),
+        ecart_final = tail(r$gap, 1),
+        ratio_RMSPE = r$ratio
+      )
+    })), paste0("resultats/", v, "_robustesse_loo.csv"), row.names = FALSE)
+  }
+
+  pdf(paste0("resultats/", v, ".pdf"), width = 8, height = 5)
+  an <- res$t / 4
+  matplot(an, cbind(res$obs, res$synth), type = "l", lty = 1:2, col = 1, lwd = 2,
+          xlab = "Année", ylab = v, main = paste("France et France synthétique :", v))
+  abline(v = T0 / 4, lty = 3)
+  legend("topleft", c("France", "Synthetique"), lty = 1:2, lwd = 2, bty = "n")
+  if (length(pl)) {
+    G <- do.call(cbind, lapply(pl, `[[`, "gap"))
+    matplot(an, G, type = "l", lty = 1, col = "grey70",
+            ylim = range(G, res$gap), xlab = "Année", ylab = "Écart",
+            main = "Écarts : France (noir) et placebos")
+    lines(an, res$gap, lwd = 3)
+  } else {
+    plot(an, res$gap, type = "l", lwd = 3, xlab = "Année", ylab = "Écart",
+         main = "Écart France - synthèse")
+  }
+  abline(h = 0, v = T0 / 4, lty = 3)
+  dev.off()
+  invisible(sortie)
+}
+
+for (v in c("emploi", "heures", "productivite", "pib_par_emploi")) {
+  analyse(v)
+}
+resultats_scm <- Filter(Negate(is.null), resultats_scm)
+```
+
+## Synthèse des estimations
+
+```{r synthese}
+if (length(resultats_scm)) {
+  synthese <- do.call(rbind, lapply(names(resultats_scm), function(v) {
+    x <- resultats_scm[[v]]
+    res <- x$principal
+    data.frame(
+      Variable = v,
+      Periode = paste(lab(x$debut), "à", lab(x$fin)),
+      Donneurs = length(x$donneurs),
+      RMSPE_avant = res$rmspe_pre,
+      RMSPE_apres = res$rmspe_apres,
+      Ecart_moyen_apres = mean(res$gap[res$t >= T0]),
+      Ecart_final = tail(res$gap, 1),
+      Ratio_RMSPE = res$ratio
+    )
+  }))
+  rownames(synthese) <- NULL
+  write.csv(synthese, "resultats/synthese.csv", row.names = FALSE)
+  knitr::kable(synthese, digits = 3,
+               caption = "Résumé des estimations par variable résultat")
+} else {
+  cat("Aucune estimation n'a pu être produite avec les séries disponibles.")
+}
+```
+
+Les fonctions suivantes affichent les indicateurs d'ajustement, les poids et la trajectoire observée pour chaque variable.
+
+```{r fonctions-resultats}
+presenter_estimation <- function(v) {
+  x <- resultats_scm[[v]]
+  if (is.null(x)) {
+    cat("Aucune estimation disponible pour", v, ".\n")
+    return(invisible(NULL))
+  }
+  res <- x$principal
+  indicateurs <- data.frame(
+    RMSPE_avant = res$rmspe_pre,
+    RMSPE_apres = res$rmspe_apres,
+    Ecart_moyen_apres = mean(res$gap[res$t >= T0]),
+    Ecart_final = tail(res$gap, 1),
+    Ratio_RMSPE = res$ratio
+  )
+  knitr::kable(indicateurs, digits = 3,
+               caption = "Indicateurs d'ajustement et écarts post-traitement")
+  poids <- data.frame(Pays = names(res$w), Poids = as.numeric(res$w))
+  poids <- poids[!is.na(poids$Poids) & poids$Poids > 0.001, ]
+  poids <- poids[order(-poids$Poids), ]
+  if (nrow(poids)) {
+    knitr::kable(poids, digits = 3, caption = "Poids des donneurs non nuls")
+  }
+  an <- res$t / 4
+  matplot(an, cbind(res$obs, res$synth), type = "l", lty = 1:2, col = 1, lwd = 2,
+          xlab = "Année", ylab = "Indice (1997T4 = 100)",
+          main = paste("France et contrôle synthétique —", v))
+  abline(v = T0 / 4, lty = 3)
+  legend("topleft", c("France", "Synthétique"), lty = 1:2, lwd = 2, bty = "n")
+}
+```
+
+## Emploi total
+
+```{r estimation-emploi}
+presenter_estimation("emploi")
+```
+
+## Volume d'heures
+
+```{r estimation-heures}
+presenter_estimation("heures")
+```
+
+## Productivité horaire
+
+```{r estimation-productivite}
+presenter_estimation("productivite")
+```
+
+## PIB par personne employée
+
+```{r estimation-pib-par-emploi}
+presenter_estimation("pib_par_emploi")
+```
+
+# Tests de robustesse
+
+Trois exercices sont réalisés lorsqu'ils sont possibles :
+
+1. **Placebos spatiaux** : chaque donneur est successivement traité comme s'il était la France, avec les autres donneurs. Le rang du ratio RMSPE de la France parmi ces ratios fournit une p-value de rang.
+2. **Placebo temporel** : le faux traitement est placé quatre ans plus tôt, en 1994T1, et l'estimation s'arrête en 1997T4.
+3. **Leave-one-out** : les donneurs ayant un poids supérieur à 0,05 dans l'estimation principale sont retirés un par un.
+
+Un résultat est d'autant plus robuste que l'écart post-traitement de la France reste inhabituel par rapport aux placebos et que les leave-one-out ne changent pas son signe ou son ordre de grandeur.
+
+```{r fonctions-robustesse}
+presenter_robustesse <- function(v) {
+  x <- resultats_scm[[v]]
+  if (is.null(x)) {
+    cat("Aucun test de robustesse disponible pour", v, ".\n")
+    return(invisible(NULL))
+  }
+  res <- x$principal
+  ratios <- x$ratios
+  tableau_placebos <- data.frame(
+    Pays = names(ratios),
+    Ratio_RMSPE = as.numeric(ratios)
+  )
+  tableau_placebos <- tableau_placebos[order(-tableau_placebos$Ratio_RMSPE), ]
+  p_placebo <- mean(ratios >= res$ratio)
+  knitr::kable(tableau_placebos, digits = 3,
+               caption = sprintf("Placebos spatiaux — p-value de rang : %.3f", p_placebo))
+
+  if (!is.null(x$placebo_temps)) {
+    faux <- x$placebo_temps
+    apres_faux <- faux$t >= T0 - 16
+    knitr::kable(data.frame(
+      Faux_traitement = lab(T0 - 16),
+      Ecart_moyen_apres = mean(faux$gap[apres_faux]),
+      RMSPE_avant = faux$rmspe_pre,
+      Ratio_RMSPE = faux$ratio
+    ), digits = 3, caption = "Placebo temporel")
+  } else {
+    cat("Le placebo temporel n'a pas pu être estimé pour cette variable.\n")
+  }
+
+  if (length(x$loo)) {
+    tableau_loo <- do.call(rbind, lapply(x$loo, function(r) {
+      data.frame(
+        Pays_omis = r$pays_omis,
+        Ecart_moyen_apres = mean(r$gap[r$t >= T0]),
+        Ecart_final = tail(r$gap, 1),
+        Ratio_RMSPE = r$ratio
+      )
+    }))
+    knitr::kable(tableau_loo, digits = 3,
+                 caption = "Résultats leave-one-out pour les donneurs à poids notable")
+  } else {
+    cat("Aucun leave-one-out n'a pu être estimé pour cette variable.\n")
+  }
+
+  an <- res$t / 4
+  if (length(x$placebos)) {
+    G <- do.call(cbind, lapply(x$placebos, `[[`, "gap"))
+    matplot(an, G, type = "l", lty = 1, col = "grey70",
+            ylim = range(G, res$gap), xlab = "Année", ylab = "Écart",
+            main = paste("Écarts et placebos spatiaux —", v))
+    lines(an, res$gap, lwd = 3)
+    legend("topleft", c("France", "Placebos"), lty = 1, lwd = c(3, 1),
+           col = c(1, "grey70"), bty = "n")
+  } else {
+    plot(an, res$gap, type = "l", lwd = 3, xlab = "Année", ylab = "Écart",
+         main = paste("Écart France - synthèse —", v))
+  }
+  abline(h = 0, v = T0 / 4, lty = 3)
+}
+```
+
+## Emploi total
+
+```{r robustesse-emploi}
+presenter_robustesse("emploi")
+```
+
+## Volume d'heures
+
+```{r robustesse-heures}
+presenter_robustesse("heures")
+```
+
+## Productivité horaire
+
+```{r robustesse-productivite}
+presenter_robustesse("productivite")
+```
+
+## PIB par personne employée
+
+```{r robustesse-pib-par-emploi}
+presenter_robustesse("pib_par_emploi")
+```
+
+# Lecture et limites
+
+Les écarts post-1998 doivent être lus comme des estimations contrefactuelles et non comme des effets causaux certains. La qualité de l'ajustement pré-traitement, la taille et la diversité du groupe de donneurs, la couverture des séries et la cohérence des placebos conditionnent la portée des conclusions. Les résultats pour la productivité horaire sont particulièrement dépendants de la disponibilité de cette source OCDE.
+
+Le rapport et les fichiers de `resultats/` peuvent être régénérés avec :
+
+`Rscript -e 'rmarkdown::render("scm_35h_ocde.Rmd", output_file = "rapport_scm_35h.html", output_dir = "resultats")'`
+
+Les dépendances R sont `Synth`, `knitr` et `rmarkdown`. Les téléchargements initiaux nécessitent un accès à l'API SDMX de l'OCDE ; les fichiers déjà téléchargés sont réutilisés depuis `data_ocde/`.
+
+```{r session-info}
+infos <- data.frame(
+  Paquet = c("Synth", "knitr", "rmarkdown"),
+  Version = vapply(c("Synth", "knitr", "rmarkdown"), function(p) {
+    if (requireNamespace(p, quietly = TRUE)) as.character(packageVersion(p)) else NA_character_
+  }, character(1))
+)
+knitr::kable(infos, caption = "Versions des paquets utilisés")
+```
