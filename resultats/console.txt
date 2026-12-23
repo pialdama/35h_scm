@@ -1,0 +1,58 @@
+
+
+processing file: scm_35h_ocde.Rmd
+1/38                            
+2/38 [setup]                    
+3/38                            
+4/38 [parametres]               
+5/38                            
+6/38 [telechargement]           
+trying URL 'https://sdmx.oecd.org/public/rest/data/OECD.SDD.NAD,DSD_NAMAIN1@DF_QNA_POP_EMPNC,/Q............?startPeriod=1980-Q1&format=csvfilewithlabels'
+downloaded 18.0 MB
+
+trying URL 'https://sdmx.oecd.org/public/rest/data/OECD.SDD.NAD,DSD_NAMAIN1@DF_QNA,/Q.....B1GQ.......?startPeriod=1980-Q1&format=csvfilewithlabels'
+downloaded 77.3 MB
+
+trying URL 'https://sdmx.oecd.org/public/rest/data/OECD.SDD.TPS,DSD_LFS@DF_IALFS_UNE_M,/..PT_LF_SUB._Z.Y._T.Y_GE15..Q?startPeriod=1980-Q1&format=csvfilewithlabels'
+downloaded 2.1 MB
+
+trying URL 'https://sdmx.oecd.org/public/rest/data/OECD.SDD.TPS,DSD_PDB@DF_PDB_ULC_Q,/.Q.......?startPeriod=1980-Q1&format=csvfilewithlabels'
+downloaded 19.2 MB
+
+7/38                            
+8/38 [panel]                    
+9/38                            
+10/38 [couverture]               
+11/38                            
+12/38 [scm]                      
+13/38                            
+14/38 [analyses]                 
+15/38                            
+16/38 [synthese]                 
+17/38                            
+18/38 [fonctions-resultats]      
+19/38                            
+20/38 [estimation-emploi]        
+21/38                            
+22/38 [estimation-heures]        
+23/38                            
+24/38 [estimation-productivite]  
+25/38                            
+26/38 [estimation-pib-par-emploi]
+27/38                            
+28/38 [fonctions-robustesse]     
+29/38                            
+30/38 [robustesse-emploi]        
+31/38                            
+32/38 [robustesse-heures]        
+33/38                            
+34/38 [robustesse-productivite]  
+35/38                            
+36/38 [robustesse-pib-par-emploi]
+37/38                            
+38/38 [session-info]             
+output file: scm_35h_ocde.knit.md
+
+/opt/hostedtoolcache/pandoc/3.1/x64/pandoc +RTS -K512m -RTS scm_35h_ocde.knit.md --to html4 --from markdown+autolink_bare_uris+tex_math_single_backslash --output /home/runner/work/35h_scm/35h_scm/resultats/rapport_scm_35h.html --lua-filter /home/runner/work/_temp/Library/rmarkdown/rmarkdown/lua/pagebreak.lua --lua-filter /home/runner/work/_temp/Library/rmarkdown/rmarkdown/lua/latex-div.lua --embed-resources --standalone --variable bs3=TRUE --section-divs --table-of-contents --toc-depth 3 --variable toc_float=1 --variable toc_selectors=h1,h2,h3 --variable toc_collapsed=1 --variable toc_smooth_scroll=1 --variable toc_print=1 --template /home/runner/work/_temp/Library/rmarkdown/rmd/h/default.html --no-highlight --variable highlightjs=1 --variable theme=cosmo --mathjax --variable 'mathjax-url=https://mathjax.rstudio.com/latest/MathJax.js?config=TeX-AMS-MML_HTMLorMML' --include-in-header /tmp/Rtmpp43mEL/rmarkdown-str15f05d9de01e.html --variable code_folding=hide --variable code_menu=1 
+
+Output created: resultats/rapport_scm_35h.html
