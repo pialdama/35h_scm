@@ -1,10 +1,16 @@
 name: SCM 35h
 on: workflow_dispatch
+permissions:
+  contents: write
 jobs:
   scm:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
       - uses: r-lib/actions/setup-r@v2
         with:
           use-public-rspm: true
@@ -16,12 +22,17 @@ jobs:
       - name: Générer le rapport R Markdown
         run: |
           set -o pipefail
+          rm -rf resultats
           mkdir -p resultats
           Rscript -e 'rmarkdown::render("scm_35h_ocde.Rmd", output_file = "rapport_scm_35h.html", output_dir = "resultats")' 2>&1 | tee resultats/console.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: resultats
-          path: |
-            resultats/
-            data_ocde/
+      - name: Publier les résultats sur main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- resultats
+          if git diff --cached --quiet; then
+            echo "Aucun changement de résultats à publier."
+            exit 0
+          fi
+          git commit -m "Update SCM results"
+          git push origin main
