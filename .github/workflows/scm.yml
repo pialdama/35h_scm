@@ -18,7 +18,7 @@ jobs:
         with:
           pandoc-version: '3.1'
       - name: Installer les dépendances R
-        run: Rscript -e 'p <- c("Synth", "knitr", "rmarkdown"); install.packages(p); stopifnot(all(vapply(p, requireNamespace, logical(1), quietly = TRUE)))'
+        run: Rscript -e 'p <- c("Synth", "haven", "knitr", "rmarkdown"); install.packages(p); stopifnot(all(vapply(p, requireNamespace, logical(1), quietly = TRUE)))'
       - name: Générer le rapport R Markdown
         run: |
           set -o pipefail
